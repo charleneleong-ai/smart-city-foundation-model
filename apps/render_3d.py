@@ -82,7 +82,7 @@ _TEMPLATE = """<!DOCTYPE html>
   <div class="kr"><span><kbd>;</kbd><kbd>&#39;</kbd></span> time</div>
   <div class="kr"><span><kbd>click</kbd></span> move radius centre</div>
 </div>
-<div id="roster" style="position:absolute;right:10px;top:160px;max-width:320px;background:rgba(20,20,20,.86);
+<div id="roster" style="position:absolute;right:10px;top:160px;max-width:320px;max-height:calc(100vh - 176px);overflow-y:auto;background:rgba(20,20,20,.86);
      color:#eee;font:12px/1.4 system-ui;padding:8px 10px;border-radius:8px;display:none"></div>
 <div id="feedtoast" style="position:absolute;left:50%;top:14px;transform:translateX(-50%);background:rgba(251,146,60,.96);
      color:#0f172a;font:600 13px system-ui;padding:9px 16px;border-radius:8px;display:none;z-index:6;box-shadow:0 4px 18px rgba(0,0,0,.45)"></div>
