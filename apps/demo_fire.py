@@ -76,6 +76,7 @@ def spread_from_weather(
     *,
     steps: int = 20,
     spread_fraction: float = 0.5,
+    wind_backing: float = 0.0,
     elevation: dict[str, float] | None = None,
     slope_coeff: float = 0.0,
 ) -> tuple[dict[str, int], dict]:
@@ -96,7 +97,7 @@ def spread_from_weather(
     arrival = simulate(
         {seed_cell}, dryness, wind_from, steps,
         wind_speed=wind_speed, base_rate=base_rate, threshold=spread_fraction,
-        elevation=elevation, slope_coeff=slope_coeff,
+        wind_backing=wind_backing, elevation=elevation, slope_coeff=slope_coeff,
     )
     return arrival, {"at": at, "wind_from": wind_from, "wind_speed": wind_speed, "dryness": dryness}
 

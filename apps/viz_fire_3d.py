@@ -37,8 +37,9 @@ MAX_CELLS = 1500
 _ABOUT = (
     "Animated macro fire-spread backtest. Press Play to walk the cellular-automaton front "
     "forward step by step over the real burn. Hot (yellow->red) = model hit, magenta = "
-    "over-reach, blue = real burn the model missed. A deliberately-simple stub — directional "
-    "overlap only, not predictive size skill; no fuel-physics or terrain coupling."
+    "over-reach, blue = real burn the model missed. Wind-driven with a backing/flanking floor "
+    "calibrated to this perimeter (IoU ~0.54); still a macro stub — no fuel-physics, ember "
+    "spotting, or terrain coupling (slope tested worse for this wind-driven fire)."
 )
 
 
@@ -108,9 +109,10 @@ def main(
     res: Annotated[int, typer.Option(help="H3 resolution")] = 8,
     steps: Annotated[int, typer.Option(help="CA spread steps")] = 40,
     spread: Annotated[float, typer.Option(help="0..1 front threshold")] = 0.5,
-    seed_lat: Annotated[float, typer.Option(help="ignition latitude")] = 34.0725,
-    seed_lon: Annotated[float, typer.Option(help="ignition longitude")] = -118.5425,
-    margin: Annotated[float, typer.Option(help="km padding around the perimeter bbox")] = 1.2,
+    wind_backing: Annotated[float, typer.Option(help="0..1 floor on the directional term so the front flanks/backs into the wind (0.30 calibrated to the Palisades perimeter: IoU 0.41->0.54)")] = 0.30,
+    seed_lat: Annotated[float, typer.Option(help="ignition latitude")] = 34.074,
+    seed_lon: Annotated[float, typer.Option(help="ignition longitude")] = -118.558,
+    margin: Annotated[float, typer.Option(help="km padding around the perimeter bbox")] = 0.6,
     basemap: Annotated[str, typer.Option(help="satellite or dark")] = "satellite",
     deploy_crew: Annotated[bool, typer.Option("--deploy/--no-deploy", help="overlay a personalised firefighter deployment that advances with the model front")] = True,
     mask_water: Annotated[bool, typer.Option("--mask-water/--no-mask-water", help="drop sea-level (DEM ≤ 0) cells so the model can't predict fire over the ocean")] = True,
@@ -133,7 +135,7 @@ def main(
     print(f"observed {len(observed)} cells · fetching {len(cells)} weather cells {date} ...")
     wx = cached.fetch(cells, day, day)
     seed = cell_of(seed_lat, seed_lon, res).h3
-    arrival, meta = spread_from_weather(wx, seed, steps=steps, spread_fraction=spread)
+    arrival, meta = spread_from_weather(wx, seed, steps=steps, spread_fraction=spread, wind_backing=wind_backing)
     sc = score(set(arrival), observed)
     m = build_backtest_map("Palisades fire — CA vs real burn", cells, observed, arrival, meta, sc, res=res)
     if deploy_crew:

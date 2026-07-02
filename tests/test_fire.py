@@ -41,6 +41,15 @@ def test_spread_step_prefers_the_downwind_neighbour():
     assert min(NEIGHBOURS, key=factor.get) not in ignited  # most upwind does not
 
 
+def test_wind_backing_lets_the_front_back_into_the_wind():
+    dryness = {n: 1.0 for n in NEIGHBOURS}
+    factor = {n: wind_factor(_bearing(CENTER, n), 0.0) for n in NEIGHBOURS}
+    upwind = min(NEIGHBOURS, key=factor.get)
+    assert upwind not in spread_step({CENTER}, dryness, 0.0, wind_speed=40, threshold=0.5)  # hard 0 upwind
+    backed = spread_step({CENTER}, dryness, 0.0, wind_speed=40, threshold=0.5, wind_backing=0.6)
+    assert upwind in backed  # a backing floor lets the front flank/back against the wind
+
+
 def test_slope_factor_uphill_boosts_downhill_suppresses():
     nb = NEIGHBOURS[0]
     assert slope_factor(CENTER, nb, {CENTER: 100.0, nb: 200.0}, 0.05) > 1.0  # uphill
