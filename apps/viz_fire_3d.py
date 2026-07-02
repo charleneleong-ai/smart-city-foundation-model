@@ -37,9 +37,9 @@ MAX_CELLS = 1500
 _ABOUT = (
     "Animated macro fire-spread backtest. Press Play to walk the cellular-automaton front "
     "forward step by step over the real burn. Hot (yellow->red) = model hit, magenta = "
-    "over-reach, blue = real burn the model missed. Wind-driven with a backing/flanking floor "
-    "calibrated to this perimeter (IoU ~0.54); still a macro stub — no fuel-physics, ember "
-    "spotting, or terrain coupling (slope tested worse for this wind-driven fire)."
+    "over-reach, blue = real burn the model missed. Wind-driven, with a backing/flanking floor "
+    "derived from wind speed via the fire-spread ellipse (IoU ~0.54 vs this burn); still a macro "
+    "stub — no fuel-physics, ember spotting, or terrain coupling (slope tested worse here)."
 )
 
 
@@ -74,7 +74,7 @@ def build_backtest_map(name: str, cells, observed, arrival, meta, sc, *, res: in
     lon = sum(lo for _, lo in centers) / len(centers)
     return {
         "name": name,
-        "subtitle": f"wind {meta['wind_from']:.0f}° @ {meta['wind_speed']:.0f} km/h · "
+        "subtitle": f"wind {meta['wind_from']:.0f}° @ {meta['wind_speed']:.0f} km/h · backing {meta.get('wind_backing', 0.0):.2f} · "
         f"IoU {sc['iou']:.2f} · recall {sc['recall']:.2f} · {maxstep} steps — press Play",
         "lat": lat, "lon": lon, "zoom": 11.5, "pitch": 55.0,
         "elevation_scale": 6.0 * h3.average_hexagon_edge_length(res, unit="m"),
@@ -109,7 +109,7 @@ def main(
     res: Annotated[int, typer.Option(help="H3 resolution")] = 8,
     steps: Annotated[int, typer.Option(help="CA spread steps")] = 40,
     spread: Annotated[float, typer.Option(help="0..1 front threshold")] = 0.5,
-    wind_backing: Annotated[float, typer.Option(help="0..1 floor on the directional term so the front flanks/backs into the wind (0.30 calibrated to the Palisades perimeter: IoU 0.41->0.54)")] = 0.30,
+    wind_backing: Annotated[float | None, typer.Option(help="0..1 backing floor; omit to DERIVE it from wind speed via the fire-spread ellipse (LBR), pass a value to override")] = None,
     seed_lat: Annotated[float, typer.Option(help="ignition latitude")] = 34.074,
     seed_lon: Annotated[float, typer.Option(help="ignition longitude")] = -118.558,
     margin: Annotated[float, typer.Option(help="km padding around the perimeter bbox")] = 0.6,

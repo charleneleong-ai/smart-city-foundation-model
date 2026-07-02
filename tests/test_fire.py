@@ -5,6 +5,7 @@ import polars as pl
 
 from sctwin.fire import (
     _bearing,
+    backing_from_wind,
     dryness_field,
     fuel_dryness,
     simulate,
@@ -48,6 +49,13 @@ def test_wind_backing_lets_the_front_back_into_the_wind():
     assert upwind not in spread_step({CENTER}, dryness, 0.0, wind_speed=40, threshold=0.5)  # hard 0 upwind
     backed = spread_step({CENTER}, dryness, 0.0, wind_speed=40, threshold=0.5, wind_backing=0.6)
     assert upwind in backed  # a backing floor lets the front flank/back against the wind
+
+
+def test_backing_from_wind_decreases_with_wind():
+    # fire-spread ellipse: calm -> round (backs as fast as it heads), strong wind -> elongated
+    assert backing_from_wind(0.0) == 1.0
+    assert backing_from_wind(10) > backing_from_wind(30) > backing_from_wind(90)
+    assert 0.0 < backing_from_wind(90) < backing_from_wind(0.0)
 
 
 def test_slope_factor_uphill_boosts_downhill_suppresses():

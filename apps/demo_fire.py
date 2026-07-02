@@ -33,7 +33,7 @@ from sctwin.app.render import h3_layer_records
 from sctwin.deploy import Constraints, FireScenario, deploy, sample_roster
 from sctwin.deploy.roster import Roster
 from sctwin.deploy.viz import crew_records
-from sctwin.fire import dryness_field, simulate
+from sctwin.fire import backing_from_wind, dryness_field, simulate
 from sctwin.geo import cell_of
 
 _WILDFIRE_PM25 = 180.0  # representative heavy wildfire-smoke PM2.5 (the CA has no smoke channel)
@@ -76,7 +76,7 @@ def spread_from_weather(
     *,
     steps: int = 20,
     spread_fraction: float = 0.5,
-    wind_backing: float = 0.0,
+    wind_backing: float | None = None,
     elevation: dict[str, float] | None = None,
     slope_coeff: float = 0.0,
 ) -> tuple[dict[str, int], dict]:
@@ -94,12 +94,14 @@ def spread_from_weather(
     mean_dry = sum(dryness.values()) / max(len(dryness), 1)
     denom = min(wind_speed / 40.0, 1.0) * mean_dry
     base_rate = 1.0 / denom if denom > 0 else 0.0  # 0 wind or soaked fuel -> no spread
+    backing = backing_from_wind(wind_speed) if wind_backing is None else wind_backing  # derive from wind unless overridden
     arrival = simulate(
         {seed_cell}, dryness, wind_from, steps,
         wind_speed=wind_speed, base_rate=base_rate, threshold=spread_fraction,
-        wind_backing=wind_backing, elevation=elevation, slope_coeff=slope_coeff,
+        wind_backing=backing, elevation=elevation, slope_coeff=slope_coeff,
     )
-    return arrival, {"at": at, "wind_from": wind_from, "wind_speed": wind_speed, "dryness": dryness}
+    return arrival, {"at": at, "wind_from": wind_from, "wind_speed": wind_speed,
+                     "wind_backing": backing, "dryness": dryness}
 
 
 _FIRE_COLORS = {
