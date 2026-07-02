@@ -44,16 +44,17 @@ _TEMPLATE = """<!DOCTYPE html>
   #bar { height: 9px; margin: 11px 0 4px;
     background: linear-gradient(90deg, rgb(0,40,255), rgb(140,40,160), rgb(255,40,0)); border-radius: 5px; }
   #scale { display: flex; justify-content: space-between; font-size: 11px; opacity: .82; }
+  #scalehint { font-size: 10px; opacity: .6; margin: 2px 0 0; }
+  #ldesc { font-size: 11px; opacity: .7; margin: 4px 0 0; line-height: 1.35; }
   #legend { margin: 9px 0 2px; display: none; }
   #legend .lrow { display: flex; align-items: center; gap: 8px; margin: 4px 0; font-size: 12px; opacity: .92; }
   #legend .sw { width: 14px; height: 14px; border-radius: 3px; flex: 0 0 14px; border: 1px solid rgba(255,255,255,.3); }
-  #legend .cap { font-size: 11px; opacity: .68; margin: 5px 0 1px; display: block; }
   #about { font-size: 12px; opacity: .82; margin: 11px 0 0; }
   #controls { margin-top: 12px; border-top: 1px solid rgba(255,255,255,.1); padding-top: 11px; }
   .ctl { margin-bottom: 9px; }
   .trow { display: flex; align-items: center; gap: 9px; }
   #time, #radius { flex: 1; accent-color: #ff5a3c; }
-  #tlabel, #rlabel { font-variant-numeric: tabular-nums; font-weight: 600; min-width: 92px; font-size: 11px; }
+  #tlabel, #dlabel, #rlabel { font-variant-numeric: tabular-nums; font-weight: 600; min-width: 92px; font-size: 11px; }
   #btns { display: flex; gap: 8px; margin-top: 3px; }
   .btn, .mini { padding: 6px; cursor: pointer; color: #e8eaf2;
     background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.16); border-radius: 7px;
@@ -84,8 +85,8 @@ _TEMPLATE = """<!DOCTYPE html>
 </div>
 <div id="roster" style="position:absolute;right:10px;top:160px;max-width:320px;max-height:calc(100vh - 176px);overflow-y:auto;background:rgba(20,20,20,.86);
      color:#eee;font:12px/1.4 system-ui;padding:8px 10px;border-radius:8px;display:none"></div>
-<div id="feedtoast" style="position:absolute;left:50%;top:14px;transform:translateX(-50%);background:rgba(251,146,60,.96);
-     color:#0f172a;font:600 13px system-ui;padding:9px 16px;border-radius:8px;display:none;z-index:6;box-shadow:0 4px 18px rgba(0,0,0,.45)"></div>
+<div id="info" style="position:absolute;right:175px;top:16px;max-width:280px;background:rgba(20,20,20,.88);
+     color:#eee;font:12px/1.45 system-ui;padding:10px 12px;border-radius:8px;display:none"></div>
 <div id="panel">
   <h1>__TITLE__</h1>
   <div class="sub" id="subtitle"></div>
@@ -97,19 +98,25 @@ _TEMPLATE = """<!DOCTYPE html>
   </div>
   <div id="layerwrap"><label>Layer</label>
     <div class="srow"><button id="lprev" class="mini">&#10094;</button><select id="layer"></select><button id="lnext" class="mini">&#10095;</button></div>
+    <div id="ldesc"></div>
   </div>
   <div id="bar"></div>
   <div id="scale"><span id="vmin"></span><span id="vmax"></span></div>
+  <div id="scalehint">colour &amp; 3-D height both encode value &mdash; taller &amp; brighter = higher</div>
   <div id="legend"></div>
   <div id="controls">
     <div class="ctl"><label>&#9678; Radius</label>
       <div class="trow"><input id="radius" type="range" min="1" step="1" /><span id="rlabel"></span></div>
     </div>
+    <div class="ctl" id="daywrap"><label>&#128197; Day</label>
+      <div class="trow"><input id="day" type="range" min="0" value="0" step="1" /><span id="dlabel"></span></div>
+    </div>
     <div class="ctl"><label>&#9201; Time of day</label>
-      <div class="trow"><input id="time" type="range" min="0" value="0" step="1" /><span id="tlabel"></span></div>
+      <div class="trow"><input id="time" type="range" min="0" max="23" value="0" step="1" /><span id="tlabel"></span></div>
     </div>
     <div id="btns">
       <button id="play" class="btn">&#9654; Play</button>
+      <button id="playday" class="btn">&#9654; Day</button>
       <button id="toggle" class="btn">2D / 3D</button>
     </div>
   </div>
@@ -121,8 +128,17 @@ _TEMPLATE = """<!DOCTYPE html>
   const STRIDE = __STRIDE__;  // maps per outer axis (months per year); MAPS is year-major flat
   const NYEARS = MAPS.length / STRIDE;
   const monthOf = i => i % STRIDE, yearOf = i => Math.floor(i / STRIDE);
-  let mapIdx = 0, layerIdx = 0, frame = 0, extruded = true, crewVisible = true;
-  let frameF = 0, syncClock = null;  // fractional frame for smooth burn interpolation; operator clock when synced
+  // data-driven Year+Month picker: "YYYY" -> [{mon, idx}] from each map's ym ("YYYY-MM"). Handles a
+  // ragged grid (e.g. a partial current year) the flat STRIDE index can't. Empty for undated maps.
+  const _MON = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const byYear = {};
+  MAPS.forEach((m, i) => { if (m.ym) (byYear[m.ym.slice(0, 4)] ||= []).push({ mon: +m.ym.slice(5, 7), idx: i }); });
+  const YEARS = Object.keys(byYear).sort();
+  const DATED = YEARS.length > 1;  // >1 dated year -> Year dropdown filters the Month dropdown
+  const fillMonths = y => { document.getElementById('mapsel').innerHTML =
+    byYear[y].map(e => `<option value="${e.idx}">${_MON[e.mon]}</option>`).join(''); };
+  const monthPos = i => byYear[MAPS[i].ym.slice(0, 4)].findIndex(e => e.idx === i);
+  let mapIdx = 0, layerIdx = 0, frame = 0, extruded = true;
   const map = new maplibregl.Map({
     container: 'map',
     style: __BASEMAP_STYLE__,
@@ -152,8 +168,28 @@ _TEMPLATE = """<!DOCTYPE html>
   map.addControl(overlay);
 
   const slider = document.getElementById('time'), radius = document.getElementById('radius');
+  const daySlider = document.getElementById('day');
+  function frameDims() {  // split the active layer's hourly frames into (days, hoursPerDay)
+    const n = M().layers[layerIdx].frames.length;
+    return n > 24 ? { days: Math.ceil(n / 24), hours: 24 } : { days: 1, hours: n };
+  }
+  function syncSliders() {  // set Day/Time ranges + hide the Day row on single-day layers
+    const { days, hours } = frameDims();
+    daySlider.max = days - 1; slider.max = hours - 1;
+    document.getElementById('daywrap').style.display = days > 1 ? '' : 'none';
+  }
+  function fromSliders() {  // clamp guards a partial last day (frame count not a multiple of 24)
+    const { hours } = frameDims(), n = M().layers[layerIdx].frames.length;
+    setFrame(Math.min((+daySlider.value) * hours + (+slider.value), n - 1));
+  }
   const playBtn = document.getElementById('play');
-  let visRadius = 0, timer = null;  // km radius around the (movable) centre; set once distances are computed
+  const dayBtn = document.getElementById('playday');  // loops the current day (24 hourly frames); hidden on single-day layers
+  function syncDayBtn() {
+    const multi = M().layers[layerIdx].frames.length > 24;
+    dayBtn.style.display = multi ? '' : 'none';
+    if (!multi && playMode === 'day') setPlay('day');  // pause a day-loop that just lost its button
+  }
+  let visRadius = 0, timer = null, playMode = null;  // km radius around the (movable) centre; set once distances are computed
   let center = [MAPS[0].lon, MAPS[0].lat], cellDist = [];
   const M = () => MAPS[mapIdx];
   const marker = new maplibregl.Marker({ color: '#ff5a3c', scale: 1.25 }).setLngLat(center).addTo(map);
@@ -174,61 +210,11 @@ _TEMPLATE = """<!DOCTYPE html>
     recompute(); visRadius = Math.min(visRadius, +radius.max); radius.value = visRadius; render();
   }
 
-  // Click a deployed firefighter -> tell the live feed server to drive the Fire-Shield app with them.
-  const FEED_SERVER = 'http://localhost:8787';
-  let toastTimer;
-  function toast(msg) {
-    const t = document.getElementById('feedtoast'); t.textContent = msg; t.style.display = 'block';
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.style.display = 'none'; }, 3500);
-  }
-  function feedToApp(id) {
-    fetch(FEED_SERVER + '/select?member=' + encodeURIComponent(id), { method: 'POST' })
-      .then(r => r.ok ? r.json() : Promise.reject(r.status))
-      .then(f => toast('\\u2192 Fire-Shield app now monitoring ' + id + (f.member ? ' \\u00b7 ' + f.member.role : '')))
-      .catch(() => toast('feed server not reachable on :8787 \\u2014 start fireshield_server.py'));
-  }
-  // Follow the operator clock: while the server runs the sim, mirror its step on the map so the fire
-  // animation, the operator panel, and the Fire-Shield app all play in lockstep.
-  let syncedToServer = false;
-  let mcs = { minute: 360, rate: 2, playing: false, t: 0, start: 360, span: 180, maxstep: 1 };
-  const mfmt = m => { m = Math.max(0, Math.round(m)); return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
-  setInterval(() => {  // smooth local loop: interpolate the minute -> fractional frame -> fluid burn + clock
-    if (!syncedToServer) return;
-    let minute = mcs.minute + (mcs.playing ? mcs.rate * (performance.now() - mcs.t) / 1000 : 0);
-    if (mcs.span && minute >= mcs.start + mcs.span) minute = mcs.start + ((minute - mcs.start) % mcs.span);  // loop smoothly
-    frameF = mcs.span ? ((minute - mcs.start) / mcs.span) * mcs.maxstep : frameF;
-    syncClock = mfmt(minute);
-    render();
-  }, 80);
-  setInterval(async () => {
-    try {
-      const s = await (await fetch(FEED_SERVER + '/state')).json();
-      mcs = { minute: s.minute, rate: s.minPerSec || 2, playing: s.playing, t: performance.now(),
-              start: s.dayStartMin || 360, span: s.daySpanMin || 180, maxstep: s.maxstep };  // resync
-      crewVisible = s.deployedYet !== false;  // crew hidden until ~15 min into the fire
-      if (!syncedToServer) { syncedToServer = true; toast('\\u25b6 synced to operator clock \\u2014 ' + (s.clock || '')); }
-    } catch (e) { syncedToServer = false; }
-  }, 1000);
-
-  function clockOf(step, total) {  // map a CA step to a wall clock over the fire's active window (06:00-09:00)
-    const mins = Math.round(360 + (step / Math.max(total, 1)) * 180);
-    return String(Math.floor(mins / 60)).padStart(2, '0') + ':' + String(mins % 60).padStart(2, '0');
-  }
-    function render() {
-    const m = M(), L = m.layers[layerIdx];
-    const last = L.frames.length - 1;
-    const ff = Math.max(0, Math.min(frameF, last));   // fractional frame -> interpolate the burn between CA steps
-    const lo = Math.floor(ff), hi = Math.min(lo + 1, last), t = ff - lo;
-    const A = L.frames[lo], B = L.frames[hi];
-    frame = Math.round(ff);  // keep an integer frame for the tooltip / crew / slider
+  function render() {
+    const m = M(), L = m.layers[layerIdx], F = L.frames[frame];
     const data = [];
     m.cells.forEach((c, i) => {  // cells within visRadius km of the (movable) centre — radius follows the click
-      if (cellDist[i] <= visRadius) {
-        const a = A.c[i], b = B.c[i];
-        data.push({ idx: i, polygon: c.polygon, value: A.v[i] + (B.v[i] - A.v[i]) * t,
-          color: [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t],
-          height: A.h[i] + (B.h[i] - A.h[i]) * t });
-      }
+      if (cellDist[i] <= visRadius) data.push({ idx: i, polygon: c.polygon, value: F.v[i], color: F.c[i], height: F.h[i] });
     });
     overlay.setProps({ layers: [new deck.PolygonLayer({
       id: 'hex', data, extruded, filled: true, wireframe: false,
@@ -237,29 +223,35 @@ _TEMPLATE = """<!DOCTYPE html>
       opacity: extruded ? 0.86 : 0.7, pickable: true,
       onClick: info => { if (info.coordinate) setCenter(info.coordinate); },
       material: { ambient: 0.55, diffuse: 0.65, shininess: 28, specularColor: [60, 64, 90] },
-      updateTriggers: { getFillColor: [mapIdx, layerIdx, ff], getElevation: [mapIdx, layerIdx, ff, extruded] },
+      updateTriggers: { getFillColor: [mapIdx, layerIdx, frame], getElevation: [mapIdx, layerIdx, frame, extruded] },
     }), new deck.ScatterplotLayer({
-      // per-frame crew (advance with the front) if provided, else the static plan — hidden until deploy time
-      id: 'crew', data: crewVisible ? ((M().plan_frames && M().plan_frames[Math.min(frame, M().plan_frames.length - 1)]) || M().plan || []) : [],
+      // per-frame crew (advance with the front) if provided, else the static plan
+      id: 'crew', data: ((M().plan_frames && M().plan_frames[Math.min(frame, M().plan_frames.length - 1)]) || M().plan || []),
       getPosition: d => [d.lon, d.lat], getFillColor: d => d.color,
-      getRadius: d => 40 + 120 * d.risk, radiusUnits: 'meters', radiusMinPixels: 9, radiusMaxPixels: 60,
-      stroked: true, getLineColor: [255, 255, 255], lineWidthMinPixels: 2, pickable: true,
-      onClick: info => { if (info.object && info.object.ff_id) feedToApp(info.object.ff_id); },  // -> drive the app
-      parameters: { depthTest: false },  // draw crew above the extruded fire so they never hide behind it
-    }), new deck.TextLayer({
-      // on-map label per deployed firefighter so a specific member is identifiable at a glance
-      id: 'crew-labels', data: crewVisible ? ((M().plan_frames && M().plan_frames[Math.min(frame, M().plan_frames.length - 1)]) || M().plan || []) : [],
-      getPosition: d => [d.lon, d.lat], getText: d => String(d.ff_id) + (d.role ? ' \\u00b7 ' + d.role : ''),
-      getColor: [255, 255, 255], getSize: 11, getPixelOffset: [0, -18], fontWeight: 700,
-      background: true, getBackgroundColor: [10, 10, 10, 205], backgroundPadding: [4, 2], pickable: false,
-      parameters: { depthTest: false },  // labels also float above the fire
+      getRadius: d => 12 + 60 * d.risk, radiusUnits: 'meters', radiusMinPixels: 5,
+      stroked: true, getLineColor: [10, 10, 10], lineWidthMinPixels: 1, pickable: true,
     })] });
-    document.getElementById('tlabel').textContent = syncClock || (last > 0 ? clockOf(ff, last) : A.label);
+    const parts = F.label.split(' \\u00b7 ');  // "YYYY · Mon DD · HH:MM" -> day label vs time label
+    document.getElementById('dlabel').textContent = parts.length > 2 ? parts.slice(0, 2).join(' \\u00b7 ') : '';
+    document.getElementById('tlabel').textContent = parts.length > 2 ? parts[2] : F.label;
     document.getElementById('rlabel').textContent = '\\u2264 ' + visRadius + ' km (' + data.length + ' tiles)';
     document.getElementById('vmin').textContent = L.vmin.toFixed(1) + ' ' + L.unit;
     document.getElementById('vmax').textContent = L.vmax.toFixed(1) + ' ' + L.unit;
+    document.getElementById('ldesc').textContent = L.desc || '';
+    const info = document.getElementById('info');  // top-right "what am I looking at" box (twin maps; deploy uses #roster)
+    if (M().plan && M().plan.length) info.style.display = 'none';
+    else {
+      info.style.display = 'block';
+      info.innerHTML = `<div style="font-size:10px;letter-spacing:.05em;text-transform:uppercase;opacity:.6">${L.group || 'Layer'}</div>`
+        + `<div style="font-weight:600;font-size:14px;margin:1px 0 3px">${L.name}</div>`
+        + (L.desc ? `<div style="opacity:.85">${L.desc}</div>` : '')
+        + `<div style="opacity:.6;margin-top:6px">range ${L.vmin.toFixed(1)}–${L.vmax.toFixed(1)} ${L.unit} &middot; ${F.label}</div>`;
+    }
   }
-  function setFrame(i) { frameF = i; frame = i; syncClock = null; slider.value = i; render(); }
+  function setFrame(i) {  // i is the combined day*24+hour index; split it across the two sliders
+    const { hours } = frameDims();
+    frame = i; daySlider.value = Math.floor(i / hours); slider.value = i % hours; render();
+  }
 
   function renderRoster() {
     const plan = M().plan || [];
@@ -269,21 +261,12 @@ _TEMPLATE = """<!DOCTYPE html>
     const rows = [...plan].sort((a, b) => b.risk - a.risk).map(d => {
       const c = d.color, bar = Math.round(100 * d.risk / maxRisk);
       const flags = (d.cardiovascular ? 'CV ' : '') + (d.respiratory ? 'R' : '') || '–';
-      const dr = d.drivers || {};
-      return `<div style="margin:5px 0;border-bottom:1px solid rgba(255,255,255,.06);padding-bottom:4px"
-        title="risk = acute + incident + career\\nacute: heat x age/CV/fitness/resp/heat-tol/comorbidities\\nincident: PM2.5 dose x time on scene\\ncareer: (banked dose + this incident)^1.2\\nband [low,high] = +/-30% literature prior (not conformal)">
-        <b>${d.ff_id}</b> ${d.age} ${flags}
+      return `<div style="margin:3px 0"><b>${d.ff_id}</b> ${d.age} ${flags}
         <span style="float:right">${d.role.toUpperCase()} @${d.rotation}m</span><br>
         <span style="display:inline-block;height:7px;width:${bar}%;background:rgb(${c[0]},${c[1]},${c[2]})"></span>
-        risk <b>${d.risk}</b> [${d.low}, ${d.high}]<br>
-        <span style="opacity:.7;font-size:11px">acute ${dr.acute} · incident ${dr.incident} · career ${dr.career}</span></div>`;
+        risk ${d.risk} [${d.low}, ${d.high}]</div>`;
     }).join('');
-    el.innerHTML = `<div style="font-weight:600;margin-bottom:2px">Deployment — ${M().name}</div>`
-      + `<div style="color:#fb923c;font-size:10px;margin-bottom:6px">\\u2192 click a firefighter on the map to feed the Fire-Shield app</div>${rows}`
-      + `<div style="opacity:.6;font-size:10px;margin-top:6px;line-height:1.4">`
-      + `risk = acute + incident + career · hover a row for the formula`
-      + `<br>acute = heat × age/CV/fitness/resp/heat-tol/comorbidities`
-      + `<br>incident = PM2.5 dose × time · career = (banked+incident)<sup>1.2</sup></div>`;
+    el.innerHTML = `<div style="font-weight:600;margin-bottom:4px">Deployment — ${M().name}</div>${rows}`;
     el.style.display = 'block';
   }
 
@@ -297,23 +280,28 @@ _TEMPLATE = """<!DOCTYPE html>
     }
     map.jumpTo({ center: [m.lon, m.lat], zoom: m.zoom, pitch: m.pitch });
     document.getElementById('subtitle').textContent = m.subtitle;
-    document.getElementById('mapsel').value = monthOf(i);  // keep both selectors in sync with the flat index
-    const ys = document.getElementById('yearsel'); if (ys) ys.value = yearOf(i);
+    if (DATED) {  // sync Year (rebuild its Month list when the year changes) + Month from this map's ym
+      const y = m.ym.slice(0, 4), ysel = document.getElementById('yearsel');
+      if (ysel.value !== y) { ysel.value = y; fillMonths(y); }
+      document.getElementById('mapsel').value = i;
+    } else {
+      document.getElementById('mapsel').value = monthOf(i);  // legacy flat index (rectangular / single-year)
+      const ys = document.getElementById('yearsel'); if (ys) ys.value = yearOf(i);
+    }
     const groups = {};
     m.layers.forEach((L, j) => { (groups[L.group || ''] ||= []).push(`<option value="${j}">${L.name}</option>`); });
     document.getElementById('layer').innerHTML = Object.entries(groups)
       .map(([g, opts]) => g ? `<optgroup label="${g}">${opts.join('')}</optgroup>` : opts.join('')).join('');
     center = [m.lon, m.lat]; marker.setLngLat(center); recompute();
     visRadius = +radius.max; radius.value = visRadius;
-    slider.max = m.layers[0].frames.length - 1; slider.value = 0;
+    syncSliders(); slider.value = 0; daySlider.value = 0; syncDayBtn();
     const lg = document.getElementById('legend'), catLegend = m.legend && m.legend.length;  // categorical swatches vs gradient
-    const showGrad = !catLegend || m.gradient;  // gradient bar stays when the map asks to keep it
     lg.style.display = catLegend ? 'block' : 'none';
-    document.getElementById('bar').style.display = showGrad ? '' : 'none';
-    document.getElementById('scale').style.display = showGrad ? '' : 'none';
-    if (catLegend) lg.innerHTML = m.legend.map(e => e.color  // swatch row vs caption-only row
-      ? `<div class="lrow"><span class="sw" style="background:rgb(${e.color.slice(0, 3).join(',')})"></span>${e.label}</div>`
-      : `<div class="lrow cap">${e.label}</div>`).join('');
+    document.getElementById('bar').style.display = catLegend ? 'none' : '';
+    document.getElementById('scale').style.display = catLegend ? 'none' : '';
+    document.getElementById('scalehint').style.display = catLegend ? 'none' : '';
+    if (catLegend) lg.innerHTML = m.legend.map(e =>
+      `<div class="lrow"><span class="sw" style="background:rgb(${e.color.slice(0, 3).join(',')})"></span>${e.label}</div>`).join('');
     render();
     renderRoster();
   }
@@ -321,20 +309,28 @@ _TEMPLATE = """<!DOCTYPE html>
   function selectLayer(i) {
     layerIdx = (i + M().layers.length) % M().layers.length;
     document.getElementById('layer').value = layerIdx;
-    slider.max = M().layers[layerIdx].frames.length - 1; setFrame(0);
+    syncSliders(); setFrame(0); syncDayBtn();
   }
   function stepTime(d) {
     const n = M().layers[layerIdx].frames.length; setFrame((frame + d + n) % n);
   }
 
-  function stepMonth(d) { selectMap(yearOf(mapIdx) * STRIDE + (monthOf(mapIdx) + d + STRIDE) % STRIDE); }
-  function stepYear(d) { selectMap(((yearOf(mapIdx) + d + NYEARS) % NYEARS) * STRIDE + monthOf(mapIdx)); }
-  document.getElementById('mapsel').addEventListener('change', e => selectMap(yearOf(mapIdx) * STRIDE + (+e.target.value)));
+  function stepMonth(d) {
+    if (DATED) { const ms = byYear[MAPS[mapIdx].ym.slice(0, 4)]; selectMap(ms[(monthPos(mapIdx) + d + ms.length) % ms.length].idx); }
+    else selectMap(yearOf(mapIdx) * STRIDE + (monthOf(mapIdx) + d + STRIDE) % STRIDE);
+  }
+  function stepYear(d) {
+    if (DATED) {  // keep the month position, clamped if the target year has fewer months (ragged)
+      const yi = YEARS.indexOf(MAPS[mapIdx].ym.slice(0, 4)), ms = byYear[YEARS[(yi + d + YEARS.length) % YEARS.length]];
+      selectMap(ms[Math.min(monthPos(mapIdx), ms.length - 1)].idx);
+    } else selectMap(((yearOf(mapIdx) + d + NYEARS) % NYEARS) * STRIDE + monthOf(mapIdx));
+  }
+  document.getElementById('mapsel').addEventListener('change', e => selectMap(DATED ? +e.target.value : yearOf(mapIdx) * STRIDE + (+e.target.value)));
   document.getElementById('mprev').addEventListener('click', () => stepMonth(-1));
   document.getElementById('mnext').addEventListener('click', () => stepMonth(1));
   const yearsel = document.getElementById('yearsel');
   if (yearsel) {
-    yearsel.addEventListener('change', e => selectMap((+e.target.value) * STRIDE + monthOf(mapIdx)));
+    yearsel.addEventListener('change', e => { if (DATED) { fillMonths(e.target.value); selectMap(byYear[e.target.value][0].idx); } else selectMap((+e.target.value) * STRIDE + monthOf(mapIdx)); });
     document.getElementById('yprev').addEventListener('click', () => stepYear(-1));
     document.getElementById('ynext').addEventListener('click', () => stepYear(1));
   }
@@ -352,24 +348,32 @@ _TEMPLATE = """<!DOCTYPE html>
     else if (e.key === ';') stepTime(-1);  // arrows are left to MapLibre for panning
     else if (e.key === "'") stepTime(1);
   });
-  slider.addEventListener('input', e => {
-    const i = +e.target.value;
-    if (syncedToServer) {  // scrub the whole synced sim — drag to the left edge to restart at the day start
-      const minute = mcs.start + (mcs.maxstep ? (i / mcs.maxstep) : 0) * mcs.span;
-      fetch(FEED_SERVER + '/seek?minute=' + Math.round(minute), { method: 'POST' });
-      frameF = i; render();  // instant visual feedback; the sync loop picks it up from the server
-    } else {
-      setFrame(i);
-    }
-  });
+  slider.addEventListener('input', fromSliders);
+  daySlider.addEventListener('input', fromSliders);
   radius.addEventListener('input', e => { visRadius = +e.target.value; render(); });
   document.getElementById('toggle').addEventListener('click', () => { extruded = !extruded; render(); });
-  playBtn.addEventListener('click', () => {
-    if (timer) { clearInterval(timer); timer = null; playBtn.innerHTML = '&#9654; Play'; }
-    else { timer = setInterval(() => setFrame((frame + 1) % M().layers[layerIdx].frames.length), 420);
-           playBtn.innerHTML = '&#9208; Pause'; }
-  });
-  selectMap(0);
+  function tick() {  // 'day' loops the current day's 24 hourly frames; 'all' runs the whole window continuously
+    const n = M().layers[layerIdx].frames.length;
+    if (playMode === 'day') {
+      const start = Math.floor(frame / 24) * 24, end = Math.min(start + 24, n);
+      setFrame(frame + 1 >= end ? start : frame + 1);
+    } else { setFrame((frame + 1) % n); }
+  }
+  function setPlay(mode) {
+    if (timer) { clearInterval(timer); timer = null; }
+    playMode = playMode === mode ? null : mode;  // clicking the active mode pauses
+    if (playMode) timer = setInterval(tick, 420);
+    playBtn.innerHTML = playMode === 'all' ? '&#9208; Pause' : '&#9654; Play';
+    dayBtn.innerHTML = playMode === 'day' ? '&#9208; Pause' : '&#9654; Day';
+  }
+  playBtn.addEventListener('click', () => setPlay('all'));
+  dayBtn.addEventListener('click', () => setPlay('day'));
+  if (DATED) {  // populate + reveal the Year picker (static placeholders only cover rectangular grids)
+    document.getElementById('yearsel').innerHTML = YEARS.map(y => `<option value="${y}">${y}</option>`).join('');
+    fillMonths(YEARS[0]);
+    document.getElementById('yearwrap').style.display = '';
+  }
+  selectMap(MAPS.length - 1);  // open on the latest snapshot (most recent month) by default
 </script>
 </body>
 </html>
@@ -417,6 +421,7 @@ def _js_layer(layer: dict) -> dict:
     ]
     vals = [v for f in frames for v in f["v"]] or [0.0]
     return {"name": layer["name"], "unit": layer.get("unit", ""), "group": layer.get("group", ""),
+            "desc": layer.get("desc", ""),
             "vmin": layer.get("vmin", min(vals)), "vmax": layer.get("vmax", max(vals)), "frames": frames}
 
 
@@ -426,17 +431,16 @@ def _js_map(m: dict) -> dict:
         clat, clon = h3.cell_to_latlng(r["cell"])
         cells.append({"polygon": _hex_ring(r["cell"]), "cen": [round(clon, 5), round(clat, 5)]})
     return {  # distance from the (movable) centre is computed client-side from each cell's "cen"
-        "name": m["name"], "subtitle": m.get("subtitle", ""),
+        "name": m["name"], "subtitle": m.get("subtitle", ""), "ym": m.get("ym", ""),
         "lat": m["lat"], "lon": m["lon"], "zoom": m["zoom"], "pitch": m.get("pitch", 50.0),
         "elev": m.get("elevation_scale", 900.0), "legend": m.get("legend", []),
-        "gradient": m.get("gradient", False),  # keep the value-gradient bar even when a legend is shown
         "cells": cells, "layers": [_js_layer(L) for L in m["layers"]],
         "plan": m.get("plan", []),  # per-firefighter deployment markers (empty for non-fire maps)
         "plan_frames": m.get("plan_frames"),  # optional per-frame crew positions (advance with the front)
     }
 
 
-_META_KEYS = ("name", "subtitle", "lat", "lon", "zoom", "pitch", "elev")
+_META_KEYS = ("name", "subtitle", "ym", "lat", "lon", "zoom", "pitch", "elev")
 
 
 def _fill(
