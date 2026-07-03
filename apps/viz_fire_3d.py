@@ -76,6 +76,7 @@ def build_backtest_map(name: str, cells, observed, arrival, meta, sc, *, res: in
         "name": name,
         "subtitle": f"wind {meta['wind_from']:.0f}° @ {meta['wind_speed']:.0f} km/h · backing {meta.get('wind_backing', 0.0):.2f} · "
         f"IoU {sc['iou']:.2f} · recall {sc['recall']:.2f} · {maxstep} steps — press Play",
+        "continuous": True,  # viewer interpolates the burn between CA steps for a fluid, continuous playback
         "lat": lat, "lon": lon, "zoom": 11.5, "pitch": 55.0,
         "elevation_scale": 6.0 * h3.average_hexagon_edge_length(res, unit="m"),
         "legend": [  # categorical swatches, shown instead of the gradient bar. Colours mirror _record;

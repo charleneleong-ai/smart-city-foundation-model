@@ -138,7 +138,7 @@ _TEMPLATE = """<!DOCTYPE html>
   const fillMonths = y => { document.getElementById('mapsel').innerHTML =
     byYear[y].map(e => `<option value="${e.idx}">${_MON[e.mon]}</option>`).join(''); };
   const monthPos = i => byYear[MAPS[i].ym.slice(0, 4)].findIndex(e => e.idx === i);
-  let mapIdx = 0, layerIdx = 0, frame = 0, extruded = true;
+  let mapIdx = 0, layerIdx = 0, frame = 0, frameF = 0, extruded = true;  // frameF = fractional frame for continuous (fire) playback
   const map = new maplibregl.Map({
     container: 'map',
     style: __BASEMAP_STYLE__,
@@ -211,10 +211,21 @@ _TEMPLATE = """<!DOCTYPE html>
   }
 
   function render() {
-    const m = M(), L = m.layers[layerIdx], F = L.frames[frame];
+    const m = M(), L = m.layers[layerIdx];
+    const last = L.frames.length - 1;
+    const cont = !!m.continuous && last > 0;  // fire maps blend between CA steps for a fluid burn; twin maps step discretely
+    const ff = cont ? Math.max(0, Math.min(frameF, last)) : frame;
+    const lo = Math.floor(ff), hi = Math.min(lo + 1, last), t = ff - lo;
+    frame = Math.round(ff);  // integer frame still drives crew / tooltip / sliders
+    const A = L.frames[lo], B = L.frames[hi], F = A;
     const data = [];
     m.cells.forEach((c, i) => {  // cells within visRadius km of the (movable) centre — radius follows the click
-      if (cellDist[i] <= visRadius) data.push({ idx: i, polygon: c.polygon, value: F.v[i], color: F.c[i], height: F.h[i] });
+      if (cellDist[i] <= visRadius) {
+        const ac = A.c[i], bc = B.c[i];  // lerp colour/height between the two CA steps (t=0 -> exact frame, i.e. twin maps)
+        data.push({ idx: i, polygon: c.polygon, value: A.v[i] + (B.v[i] - A.v[i]) * t,
+          color: [ac[0] + (bc[0] - ac[0]) * t, ac[1] + (bc[1] - ac[1]) * t, ac[2] + (bc[2] - ac[2]) * t, ac[3] + (bc[3] - ac[3]) * t],
+          height: A.h[i] + (B.h[i] - A.h[i]) * t });
+      }
     });
     overlay.setProps({ layers: [new deck.PolygonLayer({
       id: 'hex', data, extruded, filled: true, wireframe: false,
@@ -223,7 +234,7 @@ _TEMPLATE = """<!DOCTYPE html>
       opacity: extruded ? 0.86 : 0.7, pickable: true,
       onClick: info => { if (info.coordinate) setCenter(info.coordinate); },
       material: { ambient: 0.55, diffuse: 0.65, shininess: 28, specularColor: [60, 64, 90] },
-      updateTriggers: { getFillColor: [mapIdx, layerIdx, frame], getElevation: [mapIdx, layerIdx, frame, extruded] },
+      updateTriggers: { getFillColor: [mapIdx, layerIdx, ff], getElevation: [mapIdx, layerIdx, ff, extruded] },
     }), new deck.ScatterplotLayer({
       // per-frame crew (advance with the front) if provided, else the static plan
       id: 'crew', data: ((M().plan_frames && M().plan_frames[Math.min(frame, M().plan_frames.length - 1)]) || M().plan || []),
@@ -250,7 +261,7 @@ _TEMPLATE = """<!DOCTYPE html>
   }
   function setFrame(i) {  // i is the combined day*24+hour index; split it across the two sliders
     const { hours } = frameDims();
-    frame = i; daySlider.value = Math.floor(i / hours); slider.value = i % hours; render();
+    frame = i; frameF = i; daySlider.value = Math.floor(i / hours); slider.value = i % hours; render();
   }
 
   function renderRoster() {
@@ -354,6 +365,11 @@ _TEMPLATE = """<!DOCTYPE html>
   document.getElementById('toggle').addEventListener('click', () => { extruded = !extruded; render(); });
   function tick() {  // 'day' loops the current day's 24 hourly frames; 'all' runs the whole window continuously
     const n = M().layers[layerIdx].frames.length;
+    if (M().continuous) {  // fire: advance the fractional frame for a fluid burn between CA steps
+      frameF += 0.06; if (frameF > n - 1) frameF = 0;
+      slider.value = Math.min(Math.round(frameF), +slider.max); render();
+      return;
+    }
     if (playMode === 'day') {
       const start = Math.floor(frame / 24) * 24, end = Math.min(start + 24, n);
       setFrame(frame + 1 >= end ? start : frame + 1);
@@ -362,7 +378,7 @@ _TEMPLATE = """<!DOCTYPE html>
   function setPlay(mode) {
     if (timer) { clearInterval(timer); timer = null; }
     playMode = playMode === mode ? null : mode;  // clicking the active mode pauses
-    if (playMode) timer = setInterval(tick, 420);
+    if (playMode) timer = setInterval(tick, M().continuous ? 70 : 420);  // fire plays smooth; twin steps hourly
     playBtn.innerHTML = playMode === 'all' ? '&#9208; Pause' : '&#9654; Play';
     dayBtn.innerHTML = playMode === 'day' ? '&#9208; Pause' : '&#9654; Day';
   }
@@ -437,10 +453,11 @@ def _js_map(m: dict) -> dict:
         "cells": cells, "layers": [_js_layer(L) for L in m["layers"]],
         "plan": m.get("plan", []),  # per-firefighter deployment markers (empty for non-fire maps)
         "plan_frames": m.get("plan_frames"),  # optional per-frame crew positions (advance with the front)
+        "continuous": m.get("continuous", False),  # fire maps interpolate between frames for smooth playback
     }
 
 
-_META_KEYS = ("name", "subtitle", "ym", "lat", "lon", "zoom", "pitch", "elev")
+_META_KEYS = ("name", "subtitle", "ym", "lat", "lon", "zoom", "pitch", "elev", "continuous")
 
 
 def _fill(
