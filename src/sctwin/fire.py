@@ -46,6 +46,22 @@ def wind_factor(bearing_deg: float, wind_from_deg: float) -> float:
     return 0.5 * (1.0 + math.cos(math.radians(bearing_deg - wind_to)))
 
 
+_MACRO_LBR_SLOPE = 0.0065  # length-to-breadth ratio per km/h — anchored to the Palisades macro
+# footprint (LBR ~1.19 at its 29 km/h peak wind), deliberately far rounder than Anderson-1983
+# fine-scale LBR (~94 there) since the coarse-H3, multi-day observed burn is not a clean ellipse.
+
+
+def backing_from_wind(wind_speed: float, *, lbr_slope: float = _MACRO_LBR_SLOPE) -> float:
+    """Wind-derived backing floor: the fire-spread ellipse's back/head ratio (1-e)/(1+e), with
+    eccentricity e from a length-to-breadth ratio that grows with wind (LBR = 1 + slope*wind_kmh).
+    0 wind -> 1.0 (isotropic circle); strong wind -> ~0 (elongated, backs slowly). The ellipse form
+    and the wind-elongation direction are standard fire science; the macro `lbr_slope` is anchored
+    to one perimeter (Palisades) and needs multi-fire validation before it's trusted to generalise."""
+    lbr = 1.0 + lbr_slope * max(wind_speed, 0.0)
+    e = math.sqrt(max(0.0, 1.0 - 1.0 / (lbr * lbr)))
+    return (1.0 - e) / (1.0 + e)
+
+
 def slope_factor(
     h_from: str, h_to: str, elevation: dict[str, float] | None, slope_coeff: float
 ) -> float:
@@ -71,20 +87,23 @@ def spread_step(
     base_rate: float = 1.0,
     threshold: float = 0.5,
     wind_ref: float = 40.0,
+    wind_backing: float = 0.0,
     elevation: dict[str, float] | None = None,
     slope_coeff: float = 0.0,
 ) -> set[str]:
     """One macro CA step. Each burning cell tries to ignite its six H3 neighbours; a neighbour
-    ignites when `base_rate * speed_factor * wind_factor * slope_factor * neighbour_dryness >
+    ignites when `base_rate * speed_factor * directional * slope_factor * neighbour_dryness >
     threshold`. Returns the NEWLY ignited cells (already-burning excluded). Pure & deterministic.
-    Slope is neutral unless an `elevation` field and a positive `slope_coeff` are supplied."""
+    `wind_backing` in [0, 1] floors the directional term so the front still flanks/backs into the
+    wind instead of a hard 0 upwind (real fires back; calibrating against the Palisades perimeter
+    lifted IoU 0.41 -> 0.54 at ~0.3). Slope is neutral unless `elevation` + positive `slope_coeff`."""
     speed_factor = _clamp(wind_speed / wind_ref)
     ignited: set[str] = set()
     for cell in burning:
         for nb in h3.grid_disk(cell, 1):
             if nb == cell or nb in burning or nb in ignited:
                 continue
-            directional = wind_factor(_bearing(cell, nb), wind_from_deg)
+            directional = wind_backing + (1.0 - wind_backing) * wind_factor(_bearing(cell, nb), wind_from_deg)
             terrain = slope_factor(cell, nb, elevation, slope_coeff)
             weight = base_rate * speed_factor * directional * terrain * dryness.get(nb, 0.0)
             if weight > threshold:

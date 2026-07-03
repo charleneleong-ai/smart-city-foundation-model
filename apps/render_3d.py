@@ -83,8 +83,10 @@ _TEMPLATE = """<!DOCTYPE html>
   <div class="kr"><span><kbd>;</kbd><kbd>&#39;</kbd></span> time</div>
   <div class="kr"><span><kbd>click</kbd></span> move radius centre</div>
 </div>
-<div id="roster" style="position:absolute;right:10px;top:160px;max-width:320px;background:rgba(20,20,20,.86);
+<div id="roster" style="position:absolute;right:10px;top:160px;max-width:320px;max-height:calc(100vh - 176px);overflow-y:auto;background:rgba(20,20,20,.86);
      color:#eee;font:12px/1.4 system-ui;padding:8px 10px;border-radius:8px;display:none"></div>
+<div id="feedtoast" style="position:absolute;left:50%;top:14px;transform:translateX(-50%);background:rgba(251,146,60,.96);
+     color:#0f172a;font:600 13px system-ui;padding:9px 16px;border-radius:8px;display:none;z-index:6;box-shadow:0 4px 18px rgba(0,0,0,.45)"></div>
 <div id="info" style="position:absolute;right:175px;top:16px;max-width:280px;background:rgba(20,20,20,.88);
      color:#eee;font:12px/1.45 system-ui;padding:10px 12px;border-radius:8px;display:none"></div>
 <div id="panel">
@@ -138,7 +140,7 @@ _TEMPLATE = """<!DOCTYPE html>
   const fillMonths = y => { document.getElementById('mapsel').innerHTML =
     byYear[y].map(e => `<option value="${e.idx}">${_MON[e.mon]}</option>`).join(''); };
   const monthPos = i => byYear[MAPS[i].ym.slice(0, 4)].findIndex(e => e.idx === i);
-  let mapIdx = 0, layerIdx = 0, frame = 0, extruded = true;
+  let mapIdx = 0, layerIdx = 0, frame = 0, frameF = 0, extruded = true;  // frameF = fractional frame for continuous (fire) playback
   const map = new maplibregl.Map({
     container: 'map',
     style: __BASEMAP_STYLE__,
@@ -210,11 +212,59 @@ _TEMPLATE = """<!DOCTYPE html>
     recompute(); visRadius = Math.min(visRadius, +radius.max); radius.value = visRadius; render();
   }
 
+  // ── Live Fire-Shield bridge: follow the operator clock + feed a clicked firefighter to the app ──
+  const FEED_SERVER = 'http://localhost:8787';
+  const HAS_FIRE = MAPS.some(m => m.continuous);  // only reach for the server when there's a fire map to drive
+  let syncedToServer = false, syncClock = null, crewVisible = true, toastTimer;
+  let mcs = { minute: 360, minPerSec: 2, playing: false, t: 0, start: 360, span: 180, maxstep: 1 };
+  const mfmt = m => { m = Math.max(0, Math.round(m)); return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
+  function toast(msg) {
+    const el = document.getElementById('feedtoast'); if (!el) return;
+    el.textContent = msg; el.style.display = 'block';
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3500);
+  }
+  function feedToApp(id) {  // click a deployed firefighter -> tell the Fire-Shield app to monitor them
+    fetch(FEED_SERVER + '/select?member=' + encodeURIComponent(id), { method: 'POST' })
+      .then(r => r.ok ? r.json() : Promise.reject(r.status))
+      .then(f => toast('\\u2192 Fire-Shield app now monitoring ' + id + (f.member ? ' \\u00b7 ' + f.member.role : '')))
+      .catch(() => toast('feed server not reachable on :8787 \\u2014 start fireshield_server.py'));
+  }
+  if (HAS_FIRE) {
+    setInterval(() => {  // smooth local interpolation between the server's 1s polls -> fluid burn + clock
+      if (!syncedToServer || !M().continuous) return;
+      let minute = mcs.minute + (mcs.playing ? mcs.minPerSec * (performance.now() - mcs.t) / 1000 : 0);
+      if (mcs.span && minute >= mcs.start + mcs.span) minute = mcs.start + ((minute - mcs.start) % mcs.span);  // loop the day
+      const last = M().layers[layerIdx].frames.length - 1;  // map the day fraction onto THIS viewer's frames (its CA may differ from the server's)
+      frameF = mcs.span ? ((minute - mcs.start) / mcs.span) * last : frameF;
+      syncClock = mfmt(minute); render();
+    }, 80);
+    setInterval(async () => {  // follow the operator clock in lockstep (crew appears at deploy time)
+      try {
+        const s = await (await fetch(FEED_SERVER + '/state')).json();
+        mcs = { minute: s.minute, minPerSec: s.minPerSec || 2, playing: s.playing, t: performance.now(),
+                start: s.dayStartMin || 360, span: s.daySpanMin || 180, maxstep: s.maxstep };
+        crewVisible = s.deployedYet !== false;
+        if (!syncedToServer) { syncedToServer = true; toast('\\u25b6 synced to operator clock \\u2014 ' + (s.clock || '')); }
+      } catch (e) { syncedToServer = false; syncClock = null; }
+    }, 1000);
+  }
+
   function render() {
-    const m = M(), L = m.layers[layerIdx], F = L.frames[frame];
+    const m = M(), L = m.layers[layerIdx];
+    const last = L.frames.length - 1;
+    const cont = !!m.continuous && last > 0;  // fire maps blend between CA steps for a fluid burn; twin maps step discretely
+    const ff = cont ? Math.max(0, Math.min(frameF, last)) : frame;
+    const lo = Math.floor(ff), hi = Math.min(lo + 1, last), t = ff - lo;
+    frame = Math.round(ff);  // integer frame still drives crew / tooltip / sliders
+    const A = L.frames[lo], B = L.frames[hi], F = A;
     const data = [];
     m.cells.forEach((c, i) => {  // cells within visRadius km of the (movable) centre — radius follows the click
-      if (cellDist[i] <= visRadius) data.push({ idx: i, polygon: c.polygon, value: F.v[i], color: F.c[i], height: F.h[i] });
+      if (cellDist[i] <= visRadius) {
+        const ac = A.c[i], bc = B.c[i];  // lerp colour/height between the two CA steps (t=0 -> exact frame, i.e. twin maps)
+        data.push({ idx: i, polygon: c.polygon, value: A.v[i] + (B.v[i] - A.v[i]) * t,
+          color: [ac[0] + (bc[0] - ac[0]) * t, ac[1] + (bc[1] - ac[1]) * t, ac[2] + (bc[2] - ac[2]) * t, ac[3] + (bc[3] - ac[3]) * t],
+          height: A.h[i] + (B.h[i] - A.h[i]) * t });
+      }
     });
     overlay.setProps({ layers: [new deck.PolygonLayer({
       id: 'hex', data, extruded, filled: true, wireframe: false,
@@ -223,17 +273,18 @@ _TEMPLATE = """<!DOCTYPE html>
       opacity: extruded ? 0.86 : 0.7, pickable: true,
       onClick: info => { if (info.coordinate) setCenter(info.coordinate); },
       material: { ambient: 0.55, diffuse: 0.65, shininess: 28, specularColor: [60, 64, 90] },
-      updateTriggers: { getFillColor: [mapIdx, layerIdx, frame], getElevation: [mapIdx, layerIdx, frame, extruded] },
+      updateTriggers: { getFillColor: [mapIdx, layerIdx, ff], getElevation: [mapIdx, layerIdx, ff, extruded] },
     }), new deck.ScatterplotLayer({
-      // per-frame crew (advance with the front) if provided, else the static plan
-      id: 'crew', data: ((M().plan_frames && M().plan_frames[Math.min(frame, M().plan_frames.length - 1)]) || M().plan || []),
+      // per-frame crew (advance with the front) if provided, else the static plan — hidden until deploy time when synced
+      id: 'crew', data: crewVisible ? ((M().plan_frames && M().plan_frames[Math.min(frame, M().plan_frames.length - 1)]) || M().plan || []) : [],
       getPosition: d => [d.lon, d.lat], getFillColor: d => d.color,
       getRadius: d => 12 + 60 * d.risk, radiusUnits: 'meters', radiusMinPixels: 5,
       stroked: true, getLineColor: [10, 10, 10], lineWidthMinPixels: 1, pickable: true,
+      onClick: info => { if (info.object && info.object.ff_id) feedToApp(info.object.ff_id); },  // -> drive the Fire-Shield app
     })] });
     const parts = F.label.split(' \\u00b7 ');  // "YYYY · Mon DD · HH:MM" -> day label vs time label
     document.getElementById('dlabel').textContent = parts.length > 2 ? parts.slice(0, 2).join(' \\u00b7 ') : '';
-    document.getElementById('tlabel').textContent = parts.length > 2 ? parts[2] : F.label;
+    document.getElementById('tlabel').textContent = syncClock || (parts.length > 2 ? parts[2] : F.label);
     document.getElementById('rlabel').textContent = '\\u2264 ' + visRadius + ' km (' + data.length + ' tiles)';
     document.getElementById('vmin').textContent = L.vmin.toFixed(1) + ' ' + L.unit;
     document.getElementById('vmax').textContent = L.vmax.toFixed(1) + ' ' + L.unit;
@@ -250,7 +301,7 @@ _TEMPLATE = """<!DOCTYPE html>
   }
   function setFrame(i) {  // i is the combined day*24+hour index; split it across the two sliders
     const { hours } = frameDims();
-    frame = i; daySlider.value = Math.floor(i / hours); slider.value = i % hours; render();
+    frame = i; frameF = i; daySlider.value = Math.floor(i / hours); slider.value = i % hours; render();
   }
 
   function renderRoster() {
@@ -354,6 +405,12 @@ _TEMPLATE = """<!DOCTYPE html>
   document.getElementById('toggle').addEventListener('click', () => { extruded = !extruded; render(); });
   function tick() {  // 'day' loops the current day's 24 hourly frames; 'all' runs the whole window continuously
     const n = M().layers[layerIdx].frames.length;
+    if (M().continuous) {  // fire: advance the fractional frame for a fluid burn between CA steps
+      if (syncedToServer) return;  // the operator-clock loop is driving frameF instead
+      frameF += 0.06; if (frameF > n - 1) frameF = 0;
+      slider.value = Math.min(Math.round(frameF), +slider.max); render();
+      return;
+    }
     if (playMode === 'day') {
       const start = Math.floor(frame / 24) * 24, end = Math.min(start + 24, n);
       setFrame(frame + 1 >= end ? start : frame + 1);
@@ -362,7 +419,7 @@ _TEMPLATE = """<!DOCTYPE html>
   function setPlay(mode) {
     if (timer) { clearInterval(timer); timer = null; }
     playMode = playMode === mode ? null : mode;  // clicking the active mode pauses
-    if (playMode) timer = setInterval(tick, 420);
+    if (playMode) timer = setInterval(tick, M().continuous ? 70 : 420);  // fire plays smooth; twin steps hourly
     playBtn.innerHTML = playMode === 'all' ? '&#9208; Pause' : '&#9654; Play';
     dayBtn.innerHTML = playMode === 'day' ? '&#9208; Pause' : '&#9654; Day';
   }
@@ -437,10 +494,11 @@ def _js_map(m: dict) -> dict:
         "cells": cells, "layers": [_js_layer(L) for L in m["layers"]],
         "plan": m.get("plan", []),  # per-firefighter deployment markers (empty for non-fire maps)
         "plan_frames": m.get("plan_frames"),  # optional per-frame crew positions (advance with the front)
+        "continuous": m.get("continuous", False),  # fire maps interpolate between frames for smooth playback
     }
 
 
-_META_KEYS = ("name", "subtitle", "ym", "lat", "lon", "zoom", "pitch", "elev")
+_META_KEYS = ("name", "subtitle", "ym", "lat", "lon", "zoom", "pitch", "elev", "continuous")
 
 
 def _fill(

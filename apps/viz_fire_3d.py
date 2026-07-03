@@ -29,7 +29,7 @@ from sctwin.adapters.cache import CachingAdapter
 from sctwin.adapters.elevation import fetch_elevation
 from sctwin.adapters.open_meteo import WEATHER_VARS, OpenMeteoWeatherAdapter
 from sctwin.app.cells import cells_in_bbox
-from sctwin.deploy import sample_roster
+from sctwin.deploy import Constraints, sample_roster
 from sctwin.geo import cell_of, center_of
 from sctwin.verify.burn import cells_from_geojson, score
 
@@ -37,8 +37,9 @@ MAX_CELLS = 1500
 _ABOUT = (
     "Animated macro fire-spread backtest. Press Play to walk the cellular-automaton front "
     "forward step by step over the real burn. Hot (yellow->red) = model hit, magenta = "
-    "over-reach, blue = real burn the model missed. A deliberately-simple stub — directional "
-    "overlap only, not predictive size skill; no fuel-physics or terrain coupling."
+    "over-reach, blue = real burn the model missed. Wind-driven, with a backing/flanking floor "
+    "derived from wind speed via the fire-spread ellipse (IoU ~0.54 vs this burn); still a macro "
+    "stub — no fuel-physics, ember spotting, or terrain coupling (slope tested worse here)."
 )
 
 
@@ -73,8 +74,9 @@ def build_backtest_map(name: str, cells, observed, arrival, meta, sc, *, res: in
     lon = sum(lo for _, lo in centers) / len(centers)
     return {
         "name": name,
-        "subtitle": f"wind {meta['wind_from']:.0f}° @ {meta['wind_speed']:.0f} km/h · "
+        "subtitle": f"wind {meta['wind_from']:.0f}° @ {meta['wind_speed']:.0f} km/h · backing {meta.get('wind_backing', 0.0):.2f} · "
         f"IoU {sc['iou']:.2f} · recall {sc['recall']:.2f} · {maxstep} steps — press Play",
+        "continuous": True,  # viewer interpolates the burn between CA steps for a fluid, continuous playback
         "lat": lat, "lon": lon, "zoom": 11.5, "pitch": 55.0,
         "elevation_scale": 6.0 * h3.average_hexagon_edge_length(res, unit="m"),
         "legend": [  # categorical swatches, shown instead of the gradient bar. Colours mirror _record;
@@ -93,8 +95,12 @@ def overlay_crew(m: dict, wx, seed: str, arrival: dict[str, int], meta: dict) ->
     panel, scored against this fire's own peak-hour wind/heat, advancing with the model front.
     `maxstep` mirrors build_backtest_map's frame count so the crew frames stay index-aligned."""
     maxstep = max(arrival.values()) if arrival else 1
+    # size the sector crew to the fire (same rule as the feed server's build_deployment) so the map's
+    # firefighter IDs match the ones the operator panel/app select
+    peak_acres = len(arrival) * h3.average_hexagon_area(8, unit="km^2") * 247.105
+    crew = max(8, min(round(peak_acres / 900), 24))
     return {**m, **crew_overlay(wx, seed, arrival, meta["at"], meta["wind_from"], meta["wind_speed"],
-                                sample_roster(), maxstep)}
+                                sample_roster(crew), maxstep, constraints=Constraints(required_capacity=crew * 0.6))}
 
 
 def main(
@@ -104,9 +110,10 @@ def main(
     res: Annotated[int, typer.Option(help="H3 resolution")] = 8,
     steps: Annotated[int, typer.Option(help="CA spread steps")] = 40,
     spread: Annotated[float, typer.Option(help="0..1 front threshold")] = 0.5,
-    seed_lat: Annotated[float, typer.Option(help="ignition latitude")] = 34.0725,
-    seed_lon: Annotated[float, typer.Option(help="ignition longitude")] = -118.5425,
-    margin: Annotated[float, typer.Option(help="km padding around the perimeter bbox")] = 1.2,
+    wind_backing: Annotated[float | None, typer.Option(help="0..1 backing floor; omit to DERIVE it from wind speed via the fire-spread ellipse (LBR), pass a value to override")] = None,
+    seed_lat: Annotated[float, typer.Option(help="ignition latitude")] = 34.074,
+    seed_lon: Annotated[float, typer.Option(help="ignition longitude")] = -118.558,
+    margin: Annotated[float, typer.Option(help="km padding around the perimeter bbox")] = 0.6,
     basemap: Annotated[str, typer.Option(help="satellite or dark")] = "satellite",
     deploy_crew: Annotated[bool, typer.Option("--deploy/--no-deploy", help="overlay a personalised firefighter deployment that advances with the model front")] = True,
     mask_water: Annotated[bool, typer.Option("--mask-water/--no-mask-water", help="drop sea-level (DEM ≤ 0) cells so the model can't predict fire over the ocean")] = True,
@@ -129,7 +136,7 @@ def main(
     print(f"observed {len(observed)} cells · fetching {len(cells)} weather cells {date} ...")
     wx = cached.fetch(cells, day, day)
     seed = cell_of(seed_lat, seed_lon, res).h3
-    arrival, meta = spread_from_weather(wx, seed, steps=steps, spread_fraction=spread)
+    arrival, meta = spread_from_weather(wx, seed, steps=steps, spread_fraction=spread, wind_backing=wind_backing)
     sc = score(set(arrival), observed)
     m = build_backtest_map("Palisades fire — CA vs real burn", cells, observed, arrival, meta, sc, res=res)
     if deploy_crew:
